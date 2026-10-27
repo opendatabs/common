@@ -19,3 +19,9 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/common"]
+
+[tool.uv]
+constraint-dependencies = [
+    "pandas<3",
+    "numpy<3",
+]
