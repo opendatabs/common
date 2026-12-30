@@ -284,6 +284,102 @@ def get_ods_uid_by_id(ods_id):
     return response.json()['results'][0]['uid']
 
 
+def get_ods_dataset_ids(include_restricted=True) -> list[str]:
+    """
+    Get the sorted ids of all datasets in ODS.
+
+    Args:
+        include_restricted (bool): If False, datasets with restricted access are left out.
+    """
+    dataset_ids = []
+    url = 'https://data.bs.ch/api/automation/v1.0/datasets/?limit=100'
+    while url:
+        page = requests_get(url=url, headers={'Authorization': f'apikey {ODS_API_KEY}'}).json()
+        dataset_ids += [d['dataset_id'] for d in page['results'] if include_restricted or not d['is_restricted']]
+        url = page.get('next')
+    logging.info(f'Retrieved {len(dataset_ids)} dataset ids from ODS.')
+    return sorted(dataset_ids)
+
+
+def wait_until_ods_idle(dataset_uid: str) -> None:
+    """
+    Wait until the dataset is idle, checking every 3 seconds without a time limit.
+
+    Raises:
+        RuntimeError: If the dataset is in an error state.
+    """
+    while True:
+        _, status, _ = get_dataset_status(dataset_uid)
+        if status == 'idle':
+            return
+        if status == 'error':
+            raise RuntimeError(f'Dataset {dataset_uid} is in an error state.')
+        time.sleep(3)
+
+
+def _get_ods_metadata_url(dataset_uid: str, template: str = None, field: str = None) -> str:
+    if field is not None and template is None:
+        raise ValueError('If field is provided, template must also be provided.')
+    url = f'https://data.bs.ch/api/automation/v1.0/datasets/{dataset_uid}/metadata/'
+    if template is not None:
+        url += f'{template}/'
+    if field is not None:
+        url += f'{field}/'
+    return url
+
+
+def get_ods_metadata(dataset_uid: str, template: str = None, field: str = None) -> dict:
+    """
+    Get the metadata of a dataset.
+
+    Args:
+        dataset_uid (str): The uid of the dataset.
+        template (str): Only get this metadata template, e.g. 'default' or 'dcat'.
+        field (str): Only get this field of the template, e.g. 'title'. Requires template.
+    """
+    url = _get_ods_metadata_url(dataset_uid, template, field)
+    metadata = requests_get(url=url, headers={'Authorization': f'apikey {ODS_API_KEY}'}).json()
+    logging.info(f'Retrieved metadata of dataset {dataset_uid}.')
+    return metadata
+
+
+def set_ods_metadata(dataset_uid: str, payload: dict, template: str = None, field: str = None) -> None:
+    """
+    Wait until the dataset is idle, then replace its metadata. Does not publish the dataset.
+
+    The payload replaces everything at the given level (all metadata, one template or one field). To change only some
+    values, get the metadata at the same level first, modify it, and pass the complete object.
+
+    Args:
+        dataset_uid (str): The uid of the dataset.
+        payload (dict): The new metadata, in the structure returned by get_ods_metadata at the same level.
+        template (str): Only set this metadata template, e.g. 'default' or 'dcat'.
+        field (str): Only set this field of the template, e.g. 'title'. Requires template.
+
+    Raises:
+        RuntimeError: If the dataset is in an error state. Nothing is written in this case.
+    """
+    url = _get_ods_metadata_url(dataset_uid, template, field)
+    wait_until_ods_idle(dataset_uid)
+    requests_put(url=url, json=payload, headers={'Authorization': f'apikey {ODS_API_KEY}'})
+    logging.info(f'Updated metadata of dataset {dataset_uid}.')
+
+
+def get_ods_export(dataset_id: str, file_format: str, **params) -> requests.Response:
+    """
+    Download all records of a dataset using the export endpoint of the Explore API.
+
+    Args:
+        dataset_id (str): The id of the dataset, e.g. '100055'.
+        file_format (str): The export format, e.g. 'csv' or 'json'.
+        **params: Query parameters of the export endpoint, e.g. select='dataset_id' or delimiter=';'.
+    """
+    url = f'https://data.bs.ch/api/explore/v2.1/catalog/datasets/{dataset_id}/exports/{file_format}'
+    r = requests_get(url=url, params=params, headers={'Authorization': f'apikey {ODS_API_KEY}'})
+    logging.info(f'Downloaded {file_format} export of dataset {dataset_id}.')
+    return r
+
+
 @retry(http_errors_to_handle, tries=6, delay=5, backoff=1)
 def pandas_read_csv(*args, **kwargs):
     return pd.read_csv(*args, **kwargs)
